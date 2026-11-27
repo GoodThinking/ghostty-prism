@@ -1,4 +1,5 @@
 import Cocoa
+import CoreText
 
 private struct SparkParticle {
     var x: CGFloat
@@ -50,6 +51,11 @@ final class CompanionDockView: NSView {
     private var vialBubbles: [(x: CGFloat, y: CGFloat, r: CGFloat, speed: CGFloat)] = []
     private var particleSpawnAcc: Double = 0.0
     private var lastMood: CompanionMood = .idle
+
+    // 缓存字体，避免 60fps 绘制循环中重复向 CoreText/NSFont 构造大量随机字号字体
+    private var cachedParticleFonts: [Int: CTFont] = [:]
+    private var cachedSystemFonts: [String: NSFont] = [:]
+    private var cachedMonoDigitFonts: [Int: NSFont] = [:]
 
     // 拖拽
     private var isDragging = false
@@ -573,7 +579,7 @@ final class CompanionDockView: NSView {
         if hoverAlpha > 0.05 {
             let label = "\(Int(round(pct)))%"
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5 * s, weight: .semibold),
+                .font: cachedMonoDigitFont(size: 8.5 * s),
                 .foregroundColor: (liquidTop.blended(withFraction: 0.4, of: .white) ?? .white).withAlphaComponent(CGFloat(hoverAlpha))
             ]
             let str = NSAttributedString(string: label, attributes: attrs)
@@ -723,23 +729,165 @@ final class CompanionDockView: NSView {
         }
     }
 
+    private func particleFont(forSize size: CGFloat) -> CTFont {
+        let clamped = min(16.0, max(7.0, size.isFinite ? size : 8.5))
+        let bucket = Int(round(clamped * 2.0))
+        if let existing = cachedParticleFonts[bucket] {
+            return existing
+        }
+        let ptSize = CGFloat(bucket) * 0.5
+        let font = CTFontCreateWithName("Menlo-Bold" as CFString, ptSize, nil)
+        cachedParticleFonts[bucket] = font
+        return font
+    }
+
+    private func cachedSystemFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let bucket = Int(round(max(6.0, size) * 2.0))
+        let key = "\(bucket)_\(weight.rawValue)"
+        if let existing = cachedSystemFonts[key] {
+            return existing
+        }
+        let font = NSFont.systemFont(ofSize: CGFloat(bucket) * 0.5, weight: weight)
+        cachedSystemFonts[key] = font
+        return font
+    }
+
+    private func cachedMonoDigitFont(size: CGFloat) -> NSFont {
+        let bucket = Int(round(max(6.0, size) * 2.0))
+        if let existing = cachedMonoDigitFonts[bucket] {
+            return existing
+        }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: CGFloat(bucket) * 0.5, weight: .semibold)
+        cachedMonoDigitFonts[bucket] = font
+        return font
+    }
+
     private func drawParticles(in ctx: CGContext) {
         for p in particles {
+            guard p.maxLife > 0, p.x.isFinite, p.y.isFinite, p.size.isFinite else { continue }
             let progress = p.life / p.maxLife
-            let alpha = CGFloat(max(0.0, 1.0 - progress))
-            if let glyph = p.glyph {
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedSystemFont(ofSize: p.size, weight: .bold),
-                    .foregroundColor: p.color.withAlphaComponent(alpha)
-                ]
-                NSAttributedString(string: glyph, attributes: attrs).draw(at: NSPoint(x: p.x, y: p.y))
+            let alpha = CGFloat(min(1.0, max(0.0, 1.0 - progress)))
+            guard alpha > 0.01 else { continue }
+            let col = p.color.withAlphaComponent(alpha)
+
+            if let glyph = p.glyph, !glyph.isEmpty {
+                switch glyph {
+                case "✦":
+                    drawFourPointStar(in: ctx, center: CGPoint(x: p.x, y: p.y), radius: max(2.4, p.size * 0.55), filled: true, color: col)
+                case "✧":
+                    drawFourPointStar(in: ctx, center: CGPoint(x: p.x, y: p.y), radius: max(2.4, p.size * 0.55), filled: false, color: col)
+                case "♥":
+                    drawMiniHeart(in: ctx, center: CGPoint(x: p.x, y: p.y), radius: max(3.2, p.size * 0.72), color: col)
+                case "×":
+                    drawCrossSymbol(in: ctx, center: CGPoint(x: p.x, y: p.y), radius: max(2.4, p.size * 0.52), color: col)
+                case "·":
+                    let r = max(1.2, p.size * 0.45)
+                    ctx.saveGState()
+                    ctx.setFillColor(col.cgColor)
+                    ctx.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+                    ctx.restoreGState()
+                default:
+                    drawASCIIGlyph(glyph, in: ctx, at: CGPoint(x: p.x, y: p.y), size: p.size, color: col)
+                }
             } else {
                 ctx.saveGState()
-                ctx.setFillColor(p.color.withAlphaComponent(alpha).cgColor)
+                ctx.setFillColor(col.cgColor)
                 ctx.fillEllipse(in: CGRect(x: p.x - p.size * 0.5, y: p.y - p.size * 0.5, width: p.size, height: p.size))
                 ctx.restoreGState()
             }
         }
+    }
+
+    private func drawFourPointStar(in ctx: CGContext, center: CGPoint, radius r: CGFloat, filled: Bool, color: NSColor) {
+        let inner = r * 0.28
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: center.x, y: center.y + r))
+        path.addLine(to: CGPoint(x: center.x + inner, y: center.y + inner))
+        path.addLine(to: CGPoint(x: center.x + r, y: center.y))
+        path.addLine(to: CGPoint(x: center.x + inner, y: center.y - inner))
+        path.addLine(to: CGPoint(x: center.x, y: center.y - r))
+        path.addLine(to: CGPoint(x: center.x - inner, y: center.y - inner))
+        path.addLine(to: CGPoint(x: center.x - r, y: center.y))
+        path.addLine(to: CGPoint(x: center.x - inner, y: center.y + inner))
+        path.closeSubpath()
+
+        ctx.saveGState()
+        ctx.addPath(path)
+        if filled {
+            ctx.setFillColor(color.cgColor)
+            ctx.fillPath()
+        } else {
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(max(0.8, r * 0.24))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawMiniHeart(in ctx: CGContext, center: CGPoint, radius r: CGFloat, color: NSColor) {
+        let path = CGMutablePath()
+        let bottom = CGPoint(x: center.x, y: center.y - r * 0.85)
+        let topMid = CGPoint(x: center.x, y: center.y + r * 0.35)
+        path.move(to: bottom)
+        path.addCurve(
+            to: topMid,
+            control1: CGPoint(x: center.x - r * 1.15, y: center.y - r * 0.15),
+            control2: CGPoint(x: center.x - r * 0.95, y: center.y + r * 1.05)
+        )
+        path.addCurve(
+            to: bottom,
+            control1: CGPoint(x: center.x + r * 0.95, y: center.y + r * 1.05),
+            control2: CGPoint(x: center.x + r * 1.15, y: center.y - r * 0.15)
+        )
+        path.closeSubpath()
+
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(color.cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    private func drawCrossSymbol(in ctx: CGContext, center: CGPoint, radius r: CGFloat, color: NSColor) {
+        ctx.saveGState()
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(max(1.1, r * 0.36))
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: center.x - r, y: center.y - r))
+        ctx.addLine(to: CGPoint(x: center.x + r, y: center.y + r))
+        ctx.move(to: CGPoint(x: center.x - r, y: center.y + r))
+        ctx.addLine(to: CGPoint(x: center.x + r, y: center.y - r))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawASCIIGlyph(_ text: String, in ctx: CGContext, at origin: CGPoint, size: CGFloat, color: NSColor) {
+        let utf16 = Array(text.utf16)
+        guard !utf16.isEmpty else { return }
+        let font = particleFont(forSize: size)
+        var chars = utf16
+        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+        guard CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count) else {
+            let r = max(1.4, size * 0.25)
+            ctx.saveGState()
+            ctx.setFillColor(color.cgColor)
+            ctx.fillEllipse(in: CGRect(x: origin.x - r, y: origin.y - r, width: r * 2, height: r * 2))
+            ctx.restoreGState()
+            return
+        }
+        var advances = [CGSize](repeating: .zero, count: glyphs.count)
+        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, glyphs.count)
+        var positions = [CGPoint](repeating: .zero, count: glyphs.count)
+        var cursorX = origin.x
+        for i in 0..<glyphs.count {
+            positions[i] = CGPoint(x: cursorX, y: origin.y)
+            cursorX += advances[i].width
+        }
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.setFillColor(color.cgColor)
+        CTFontDrawGlyphs(font, glyphs, positions, glyphs.count, ctx)
+        ctx.restoreGState()
     }
 
     private func drawHoverHUDCard(in ctx: CGContext, rect: NSRect, alpha: CGFloat) {
@@ -770,7 +918,7 @@ final class CompanionDockView: NSView {
 
         let petTag = preferences.species.displayName
         let tagAttr = NSAttributedString(string: petTag, attributes: [
-            .font: NSFont.systemFont(ofSize: 9.5, weight: .medium),
+            .font: cachedSystemFont(size: 9.5, weight: .medium),
             .foregroundColor: accent.withAlphaComponent(0.90 * alpha)
         ])
         tagAttr.draw(at: NSPoint(x: rect.maxX - padX - tagAttr.size().width, y: curY + 1))
@@ -821,8 +969,9 @@ final class CompanionDockView: NSView {
     }
 
     private func drawText(_ text: String, at pt: CGPoint, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
+        guard !text.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: size, weight: weight),
+            .font: cachedSystemFont(size: size, weight: weight),
             .foregroundColor: color
         ]
         NSAttributedString(string: text, attributes: attrs).draw(at: pt)

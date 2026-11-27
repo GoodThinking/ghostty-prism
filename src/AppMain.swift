@@ -455,7 +455,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 <key>RunAtLoad</key>
                 <true/>
                 <key>KeepAlive</key>
-                <false/>
+                <dict>
+                    <key>SuccessfulExit</key>
+                    <false/>
+                </dict>
+                <key>ThrottleInterval</key>
+                <integer>5</integer>
             </dict>
             </plist>
             """

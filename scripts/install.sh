@@ -64,9 +64,19 @@ with open(tmp_path, "w", encoding="utf-8") as f:
 os.replace(tmp_path, settings_path)
 PY
 
-pkill -x GhosttyPrism 2>/dev/null || true
-sleep 0.3
-open -a "$HOME/Applications/Ghostty Prism.app"
+UID_NUM="$(id -u)"
+AGENT_LABEL="io.ghostty-prism.companion"
+PLIST_PATH="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+if [ -f "$PLIST_PATH" ]; then
+  launchctl bootout "gui/$UID_NUM/$AGENT_LABEL" 2>/dev/null || true
+  pkill -x GhosttyPrism 2>/dev/null || true
+  sleep 0.3
+  launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
+else
+  pkill -x GhosttyPrism 2>/dev/null || true
+  sleep 0.3
+  open -a "$HOME/Applications/Ghostty Prism.app"
+fi
 
 cat << 'EOF'
 

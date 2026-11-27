@@ -74,10 +74,18 @@ final class TelemetryMonitor {
         readSource?.cancel()
         readSource = nil
         if sockFD >= 0 {
+            var fdStat = stat()
+            var pathStat = stat()
+            let ownsSocketPath = (fstat(sockFD, &fdStat) == 0)
+                && (lstat(sockPath, &pathStat) == 0)
+                && (fdStat.st_dev == pathStat.st_dev)
+                && (fdStat.st_ino == pathStat.st_ino)
             close(sockFD)
             sockFD = -1
+            if ownsSocketPath {
+                unlink(sockPath)
+            }
         }
-        unlink(sockPath)
     }
 
     func triggerImmediateRefresh() {

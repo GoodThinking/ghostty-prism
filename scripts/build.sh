@@ -23,6 +23,7 @@ chmod +x "$BIN_DIR/prism-hook"
 echo "[2/4] Compiling Ghostty Prism.app..."
 swiftc -O -parse-as-library \
   -framework Cocoa \
+  -framework CoreText \
   -framework QuartzCore \
   "$SRC_DIR/Models.swift" \
   "$SRC_DIR/TelemetryMonitor.swift" \
@@ -81,8 +82,42 @@ echo "Build succeeded:"
 ls -lh "$BIN_DIR/prism-hook" "$MACOS_DIR/GhosttyPrism"
 
 if [ "${1:-}" = "--restart" ]; then
-  pkill -x GhosttyPrism 2>/dev/null || true
-  sleep 0.3
-  open -a "$APP_DIR"
-  echo "Restarted Ghostty Prism.app"
+  UID_NUM="$(id -u)"
+  AGENT_LABEL="io.ghostty-prism.companion"
+  PLIST_PATH="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+  if [ -f "$PLIST_PATH" ]; then
+    cat > "$PLIST_PATH" << PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$AGENT_LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$MACOS_DIR/GhosttyPrism</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+</dict>
+</plist>
+PLIST_EOF
+    launchctl bootout "gui/$UID_NUM/$AGENT_LABEL" 2>/dev/null || true
+    pkill -x GhosttyPrism 2>/dev/null || true
+    sleep 0.3
+    launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
+    echo "Restarted Ghostty Prism.app via LaunchAgent ($AGENT_LABEL)"
+  else
+    pkill -x GhosttyPrism 2>/dev/null || true
+    sleep 0.3
+    open -a "$APP_DIR"
+    echo "Restarted Ghostty Prism.app"
+  fi
 fi

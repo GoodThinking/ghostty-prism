@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+launchctl bootout "gui/$(id -u)/io.ghostty-prism.companion" 2>/dev/null || true
 pkill -x GhosttyPrism 2>/dev/null || true
 rm -f "$HOME/Library/LaunchAgents/io.ghostty-prism.companion.plist"
 rm -rf "$HOME/Applications/Ghostty Prism.app"
